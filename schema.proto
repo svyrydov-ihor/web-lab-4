@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+   // Повідомлення від браузера до FastAPI: підписка
+   message ClientSubscription {
+       repeated string symbols = 1; // наприклад: ["BTCUSDT", "ETHUSDT"]
+   }
+
+   // Повідомлення від FastAPI до браузера: оновлення ціни
+   message TickerUpdate {
+       string symbol = 1;
+       string price = 2;
+   }

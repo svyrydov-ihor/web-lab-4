@@ -2,7 +2,8 @@
 <html lang="uk">
 <head>
     <meta charset="UTF-8">
-    <title>OIDC Lab</title>
+    <title>OIDC & WebSocket Lab</title>
+    <script src="//cdn.jsdelivr.net/npm/protobufjs@7.X.X/dist/protobuf.min.js"></script>
 </head>
 <body style="background-color: #f8f9fa; color: #212529; font-family: Arial, sans-serif; padding: 20px;">
     <h2>Інтеграція з IAM (OIDC)</h2>
@@ -17,22 +18,170 @@
 
     <pre id="result" style="margin-top: 20px; background: #e9ecef; color: #212529; padding: 15px; border-radius: 5px; border: 1px solid #ced4da; font-family: monospace; overflow-x: auto;"></pre>
 
+    <hr style="margin: 30px 0; border: 1px solid #ced4da;">
+    <h2>Крипто Тікер (WebSocket + Protobuf)</h2>
+
+    <div style="margin-bottom: 20px;">
+        <label style="margin-right: 15px; cursor: pointer;">
+            <input type="checkbox" value="BTCUSDT" class="coin-cb"> BTC
+        </label>
+        <label style="margin-right: 15px; cursor: pointer;">
+            <input type="checkbox" value="ETHUSDT" class="coin-cb"> ETH
+        </label>
+        <label style="margin-right: 15px; cursor: pointer;">
+            <input type="checkbox" value="SOLUSDT" class="coin-cb"> SOL
+        </label>
+        <label style="margin-right: 15px; cursor: pointer;">
+            <input type="checkbox" value="XRPUSDT" class="coin-cb"> XRP
+        </label>
+
+        <button onclick="applySubscriptions()" style="padding: 8px 12px; background: #0dcaf0; color: #000; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; font-weight: bold;">
+            Підписатися на оновлення
+        </button>
+    </div>
+
+    <div style="display: flex; gap: 15px; flex-wrap: wrap;">
+        <div style="padding: 15px; background: #ffffff; border-radius: 5px; border: 1px solid #ced4da; min-width: 120px;">
+            <strong style="color: #6c757d;">BTC/USDT</strong><br>
+            <span id="price-BTCUSDT" style="font-size: 20px; font-weight: bold; font-family: monospace;">--</span>
+        </div>
+        <div style="padding: 15px; background: #ffffff; border-radius: 5px; border: 1px solid #ced4da; min-width: 120px;">
+            <strong style="color: #6c757d;">ETH/USDT</strong><br>
+            <span id="price-ETHUSDT" style="font-size: 20px; font-weight: bold; font-family: monospace;">--</span>
+        </div>
+        <div style="padding: 15px; background: #ffffff; border-radius: 5px; border: 1px solid #ced4da; min-width: 120px;">
+            <strong style="color: #6c757d;">SOL/USDT</strong><br>
+            <span id="price-SOLUSDT" style="font-size: 20px; font-weight: bold; font-family: monospace;">--</span>
+        </div>
+        <div style="padding: 15px; background: #ffffff; border-radius: 5px; border: 1px solid #ced4da; min-width: 120px;">
+            <strong style="color: #6c757d;">XRP/USDT</strong><br>
+            <span id="price-XRPUSDT" style="font-size: 20px; font-weight: bold; font-family: monospace;">--</span>
+        </div>
+    </div>
+
+
     <script>
         async function getUserInfo() {
             try {
-                // The browser automatically sends cookies (including auth_token)
                 const response = await fetch('/user-info');
-
                 if (response.status === 401) {
                     document.getElementById('result').innerText = "Помилка 401: Unauthorized (Токен відсутній або невалідний)";
                     return;
                 }
-
                 const data = await response.json();
                 document.getElementById('result').innerText = JSON.stringify(data, null, 2);
             } catch (error) {
                 console.error("Error fetching user info:", error);
                 document.getElementById('result').innerText = "Помилка з'єднання з сервером.";
+            }
+        }
+
+        let ws;
+        let pbRoot;
+        let ClientSubscription;
+        let TickerUpdate;
+
+        protobuf.load("/schema.proto", function(err, root) {
+            if (err) {
+                document.getElementById('result').innerText = "Помилка завантаження схеми Protobuf: " + err.message;
+                return;
+            }
+            pbRoot = root;
+            ClientSubscription = root.lookupType("ClientSubscription");
+            TickerUpdate = root.lookupType("TickerUpdate");
+
+            connectWebSocket();
+        });
+
+        let previousPrices = {};
+
+        function connectWebSocket() {
+            ws = new WebSocket("wss://" + window.location.host + "/ws");
+            ws.binaryType = "arraybuffer";
+
+            ws.onopen = () => {
+                console.log("WebSocket з'єднання встановлено!");
+                if (document.getElementById('result').innerText.includes("WS Помилка")) {
+                    document.getElementById('result').innerText = "";
+                }
+            };
+
+            ws.onmessage = (event) => {
+                const buffer = new Uint8Array(event.data);
+                const message = TickerUpdate.decode(buffer);
+
+                const priceElement = document.getElementById("price-" + message.symbol);
+                if (priceElement) {
+                    const currentPrice = parseFloat(message.price);
+                    const prevPrice = previousPrices[message.symbol];
+
+                    priceElement.innerText = currentPrice.toFixed(4);
+
+                    let flashColor = "#ffffff";
+
+                    if (prevPrice !== undefined) {
+                        if (currentPrice > prevPrice) {
+                            flashColor = "#d1e7dd";
+                        } else if (currentPrice < prevPrice) {
+                            flashColor = "#f8d7da";
+                        }
+                    }
+
+                    previousPrices[message.symbol] = currentPrice;
+
+                    if (flashColor !== "#ffffff") {
+                        const parent = priceElement.parentElement;
+                        parent.style.transition = "background-color s ease";
+                        parent.style.backgroundColor = flashColor;
+
+                        setTimeout(() => {
+                            parent.style.backgroundColor = "#ffffff";
+                        }, 400);
+                    }
+                }
+            };
+
+            ws.onclose = (event) => {
+                console.warn("WebSocket закрито. Код:", event.code);
+                if (event.code === 1008) {
+                    document.getElementById('result').innerText = "WS Помилка 1008: Неавторизовано. Будь ласка, увійдіть через IAM.";
+                } else if (event.code !== 1000 && event.code !== 1005) {
+                    document.getElementById('result').innerText = "WS З'єднання закрито (Код: " + event.code + ").";
+                }
+            };
+        }
+
+        function applySubscriptions() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                document.getElementById('result').innerText = "WS Помилка: З'єднання не встановлено. Можливо, ви не авторизовані. Увійдіть через IAM.";
+                return;
+            }
+
+            try {
+                const selectedSymbols = Array.from(document.querySelectorAll('.coin-cb:checked')).map(cb => cb.value);
+
+                const payload = { symbols: selectedSymbols };
+                const errMsg = ClientSubscription.verify(payload);
+                if (errMsg) throw Error(errMsg);
+
+                const message = ClientSubscription.create(payload);
+                const buffer = ClientSubscription.encode(message).finish();
+
+                ws.send(buffer);
+
+                document.querySelectorAll('[id^="price-"]').forEach(el => {
+                    const symbol = el.id.replace("price-", "");
+                    if (!selectedSymbols.includes(symbol)) {
+                        el.innerText = "--";
+                    }
+                });
+
+                if (document.getElementById('result').innerText.includes("WS Помилка")) {
+                    document.getElementById('result').innerText = "Підписку успішно оновлено!";
+                }
+
+            } catch (error) {
+                document.getElementById('result').innerText = "Помилка відправки даних Protobuf: " + error.message;
             }
         }
     </script>

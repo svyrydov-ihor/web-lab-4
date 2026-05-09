@@ -1,20 +1,81 @@
-from fastapi import FastAPI, Request, HTTPException, Response
-from fastapi.responses import RedirectResponse, HTMLResponse
+import asyncio
+import uvicorn
 import httpx
 import jwt
+
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse, HTMLResponse, FileResponse
 from jwt import PyJWKClient
-import uvicorn
 
-app = FastAPI()
+import schema_pb2
+from binance_streamer import BinanceStreamer
+from connection_manager import ConnectionManager
 
-CLIENT_ID = "web_lab_3_id"
-CLIENT_SECRET = "web_lab_3_secret"
+
+CLIENT_ID = "web_lab_4_id"
+CLIENT_SECRET = "web_lab_4_secret"
 CASDOOR_URL = "http://localhost:8000"
 REDIRECT_URI = "https://localhost/callback"
 CASDOOR_ORG = "web_lab_users"
 CASDOOR_APP = "casdoor_app_name"
 
 jwks_client = PyJWKClient(f"{CASDOOR_URL}/.well-known/jwks")
+
+connection_manager = ConnectionManager()
+binance_streamer = BinanceStreamer(connection_manager)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Starting Binance worker...")
+    worker_task = asyncio.create_task(binance_streamer.start())
+
+    yield
+
+    print("Server stop, stopping Binance worker")
+    worker_task.cancel()
+    try:
+        await worker_task
+    except asyncio.CancelledError:
+        print("Binance worker stopped successfully")
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    token = websocket.cookies.get("auth_token")
+    if not token:
+        await websocket.close(code=1008)
+        return
+
+    try:
+        signing_key = jwks_client.get_signing_key_from_jwt(token)
+        jwt.decode(token, signing_key.key, algorithms=["RS256"], audience=CLIENT_ID)
+    except Exception:
+        await websocket.close(code=1008)
+        return
+
+    await connection_manager.connect(websocket)
+
+    try:
+        while True:
+            data = await websocket.receive_bytes()
+
+            client_msg = schema_pb2.ClientSubscription()
+            client_msg.ParseFromString(data)
+
+            symbols = list(client_msg.symbols)
+            connection_manager.subscribe(websocket, symbols)
+            print(f"Client subscribed to: {symbols}")
+
+    except WebSocketDisconnect:
+        connection_manager.disconnect(websocket)
+
+@app.get("/schema.proto")
+async def get_schema():
+    return FileResponse("schema.proto")
 
 @app.get("/login")
 async def login():
